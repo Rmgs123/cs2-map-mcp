@@ -115,6 +115,11 @@ async def run(args: list[str]) -> dict:
                     if not result.get('ok'):
                         raise Failed(f"build {js.get('state')}: {(result.get('errors') or [''])[:2]}")
                 if not no_game:
+                    running = (report.get('cs2') or {}).get('running')
+                    if running is None:
+                        running = ((await call('status', {})).get('cs2') or {}).get('running')
+                    if not running:
+                        await step('game_launch', call('game_launch', {'map': MAP}))
                     for name, steps in scenarios.items():
                         if only and name not in only:
                             continue

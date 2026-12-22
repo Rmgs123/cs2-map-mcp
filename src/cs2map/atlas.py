@@ -221,23 +221,26 @@ def measure(project, paths: list[str]) -> dict:
     from . import propfacts
     models = index(project)
     todo = []
+    dirty = False
     for p in paths:
-        if 'lo' in models[p]:
-            continue
         known = propfacts.get(p, models[p]['crc'])          # shipped facts of this very file: no export needed
         if known is not None:
-            models[p]['lo'], models[p]['hi'] = known.get('lo'), known.get('hi')
-        else:
+            lo, hi = known.get('lo'), known.get('hi')
+            if 'lo' not in models[p] or models[p].get('lo') != lo or models[p].get('hi') != hi:
+                models[p]['lo'], models[p]['hi'] = lo, hi
+                dirty = True
+        elif 'lo' not in models[p]:
             todo.append(p)
-    if not todo:
-        return models
-    with _scratch() as tmp:
-        for p, glb in _vrf(project, todo, tmp, textures=False).items():
-            try:
-                models[p]['lo'], models[p]['hi'] = glb_bounds(glb)
-            except (OSError, ValueError, KeyError, struct.error):
-                models[p]['lo'] = models[p]['hi'] = None
-    _save_index(project, models)
+    if todo:
+        with _scratch() as tmp:
+            for p, glb in _vrf(project, todo, tmp, textures=False).items():
+                try:
+                    models[p]['lo'], models[p]['hi'] = glb_bounds(glb)
+                except (OSError, ValueError, KeyError, struct.error):
+                    models[p]['lo'] = models[p]['hi'] = None
+        dirty = True
+    if dirty:
+        _save_index(project, models)
     return models
 
 
@@ -422,6 +425,7 @@ def _magenta(image) -> float:
 def _render(project, paths: list[str], keys: dict, detail: bool) -> dict:
     """Render missing previews into the cache. Returns {model: reason} for tool failures (not cached)."""
     from PIL import Image
+    from . import propfacts
     failed = {}
     models = index(project)
     views = ['front', 'back'] if detail else ['front']
@@ -461,7 +465,11 @@ def _render(project, paths: list[str], keys: dict, detail: bool) -> dict:
             if r.get('lo'):
                 meta['lo'] = [round(x, 2) for x in r['lo']]
                 meta['hi'] = [round(x, 2) for x in r['hi']]
-                models[p]['lo'], models[p]['hi'] = meta['lo'], meta['hi']
+                known = propfacts.get(p, models[p]['crc'])
+                if known is not None:
+                    models[p]['lo'], models[p]['hi'] = known.get('lo'), known.get('hi')
+                else:
+                    models[p]['lo'], models[p]['hi'] = meta['lo'], meta['hi']
             images = [r.get('images', {}).get(v) for v in views]
             if all(images) and all(Path(i).is_file() for i in images):
                 tiles = [Image.open(i).convert('RGB') for i in images]

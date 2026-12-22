@@ -72,6 +72,31 @@ class Framing(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(lines, [])
 
+    def test_close_sends_graceful_shutdown_before_closing_socket(self):
+        events = []
+
+        class FakeSock:
+            def shutdown(self, how):
+                events.append(('shutdown', how))
+
+            def close(self):
+                events.append(('close',))
+
+        class FakeThread:
+            def is_alive(self):
+                return True
+
+            def join(self, timeout=None):
+                events.append(('join',))
+
+        conn = object.__new__(vconsole._Connection)
+        conn.alive = True
+        conn.sock = FakeSock()
+        conn.thread = FakeThread()
+        conn.close()
+        self.assertFalse(conn.alive)
+        self.assertEqual([e[0] for e in events], ['shutdown', 'join', 'close'])
+
 
 class Queries(unittest.TestCase):
     def test_query_spaces_repeated_commands_and_retries(self):

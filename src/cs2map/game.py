@@ -39,13 +39,27 @@ class GameError(RuntimeError):
     pass
 
 
+def _status_loading(lines: list[str]) -> bool:
+    """True while CS2 status reports an active levelload or pending client connect prerequisite
+    (such as CAsyncShaderCompilePrerequisite on the first map load after a CS2 update)."""
+    for line in lines:
+        low = line.casefold()
+        if re.search(r'@\s*current\s*:\s*levelload\b', low) or re.search(r'\bcl:\s+pending\b', low):
+            return True
+    return False
+
+
 def _status_has_map(lines: list[str], map_name: str) -> bool:
     """Return true only when CS2 status names *map_name* as the loaded map.
 
     ``map_workshop`` prints a successful state before the actual server map has
-    switched.  The status line is the authoritative signal and is deliberately
-    matched in a few formats used by Workshop Tools builds.
+    switched, and during a post-update shader compile ``CL: spawngroup ... mapload``
+    appears while the client is still in ``levelload`` (pending prerequisites).
+    The status line is the authoritative signal and is deliberately matched in a
+    few formats used by Workshop Tools builds.
     """
+    if _status_loading(lines):
+        return False
     wanted = map_name.casefold()
     for line in lines:
         low = line.casefold()
@@ -339,8 +353,15 @@ def launch(s: Settings, map_name: str | None = None, width: int = 1600, height: 
         if hammer_map:
             argv += ['-tool', 'hammer', '-asset', f'maps/{hammer_map}.vmap']
         front = system.foreground()
-        proc = subprocess.Popen(argv, cwd=str(s.game_bin), creationflags=subprocess.DETACHED_PROCESS,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+        # Break away from an MCP client's job object when allowed, so CS2 survives a server restart.
+        breakaway = getattr(subprocess, 'CREATE_BREAKAWAY_FROM_JOB', 0)
+        try:
+            proc = subprocess.Popen(argv, cwd=str(s.game_bin),
+                                    creationflags=subprocess.DETACHED_PROCESS | breakaway,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+        except OSError:
+            proc = subprocess.Popen(argv, cwd=str(s.game_bin), creationflags=subprocess.DETACHED_PROCESS,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
         _remember(proc.pid)
         deadline = time.monotonic() + wait_seconds
         while time.monotonic() < deadline and not vconsole.available():
@@ -350,7 +371,18 @@ def launch(s: Settings, map_name: str | None = None, width: int = 1600, height: 
             time.sleep(2)
         if not vconsole.available():
             return {'state': 'started, console not reachable yet', 'pid': proc.pid}
-        time.sleep(5)   # let the tools finish initialising before the first command
+        # A fresh CS2 opens port 29000 early (~4 s) and drops early console sessions until it finishes
+        # initialising (~25 s); wait until it actually answers a marker echo before loading a map.
+        ready = False
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                raise GameError(f'CS2 exited during startup (code {proc.returncode})')
+            _give_focus_back(s, front, proc.pid)
+            if console_ready(min(10.0, max(1.0, deadline - time.monotonic()))):
+                ready = True
+                break
+        if not ready:
+            return {'state': 'started, console not reachable yet', 'pid': proc.pid}
         _give_focus_back(s, front, proc.pid)
         state = 'started'
     else:
@@ -359,7 +391,12 @@ def launch(s: Settings, map_name: str | None = None, width: int = 1600, height: 
             hammer_open(s, hammer_map)
     out = {'state': state, 'addon': s.addon}
     if map_name:
-        out['console'] = load_map(s, map_name)
+        try:
+            out['console'] = load_map(s, map_name)
+        except vconsole.VConsoleError:
+            if state != 'started' or not console_ready(60):
+                raise
+            out['console'] = load_map(s, map_name)
     return out
 
 
@@ -738,15 +775,24 @@ def wait_for_player(s: Settings, timeout: float = 45) -> None:
     """The UI reports 'in game' before the loading screen is gone; wait until a player exists
     (getpos answers with 'setpos ...'), joining a team if needed."""
     deadline = time.monotonic() + timeout
+    last_error = None
     while time.monotonic() < deadline:
-        state = player_state(s)
-        if _live_player(state) or (not state.get('instrumented', True)
-                                   and any('active' in x.casefold() for x in status(s))):
+        try:
+            state = player_state(s)
+            last_error = None
+        except GameError as exc:
+            if 'live player diagnostics' not in str(exc) and 'cut off' not in str(exc):
+                raise
+            last_error = str(exc)
+            state = None
+        if state is not None and (_live_player(state) or (not state.get('instrumented', True)
+                                                          and any('active' in x.casefold() for x in status(s)))):
             return
         command(s, 'engine_no_focus_sleep 0\nsv_cheats 1\njointeam 2 1\nrespawn_player', wait=0.4)
         time.sleep(1.0)
+    extra = f' ({last_error})' if last_error else ''
     raise GameError('map loaded but no live player in a team appeared in time; '
-                    'the team menu may be blocked or spawns may be missing')
+                    f'the team menu may be blocked or spawns may be missing{extra}')
 
 
 def ensure_map(s: Settings, name: str, deadline: float | None = None) -> bool:

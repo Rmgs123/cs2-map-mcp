@@ -188,6 +188,56 @@ class PlayerState(unittest.TestCase):
             with self.assertRaisesRegex(game.GameError, '0 of 2 player lines'):
                 game.player_state(settings())
 
+    def test_wait_for_player_retries_transient_diagnostics_error(self):
+        live = {'players': [{'slot': 0, 'bot': False, 'team': 2, 'alive': True, 'observing': False, 'health': 100}]}
+        states = iter([game.GameError('CS2 did not return live player diagnostics: Unknown command: c_mcp_quality_probe'),
+                       live])
+
+        def next_state(s):
+            item = next(states)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+        with patch.object(game, 'player_state', side_effect=next_state), \
+                patch.object(game, 'command', return_value=[]), \
+                patch.object(game.time, 'sleep', lambda x: None):
+            game.wait_for_player(settings(), timeout=10)
+
+        with patch.object(game, 'player_state', side_effect=game.GameError('CS2 is not responding (30 s)')), \
+                patch.object(game.time, 'sleep', lambda x: None):
+            with self.assertRaisesRegex(game.GameError, 'not responding'):
+                game.wait_for_player(settings(), timeout=10)
+
+    def test_launch_waits_for_console_ready_and_retries_first_load(self):
+        class Proc:
+            pid = 4242
+
+            def poll(self):
+                return None
+
+        ready_calls = iter([False, True, True])
+        load_calls = iter([vconsole.VConsoleError('CS2 closed the console connection'), ['ok']])
+
+        def load(s, name):
+            item = next(load_calls)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+        with patch.object(game, 'session', return_value=None), \
+                patch.object(game.system, 'cs2_processes', return_value=[]), \
+                patch.object(game.system, 'foreground', return_value=0), \
+                patch.object(game.subprocess, 'Popen', return_value=Proc()), \
+                patch.object(game, '_remember'), \
+                patch.object(vconsole, 'available', return_value=True), \
+                patch.object(game, 'console_ready', side_effect=lambda t: next(ready_calls)), \
+                patch.object(game, 'load_map', side_effect=load) as lm:
+            out = game.launch(settings(), map_name='mcp_idle', wait_seconds=30)
+        self.assertEqual(out['state'], 'started')
+        self.assertEqual(out['console'], ['ok'])
+        self.assertEqual(lm.call_count, 2)
+
 
 class Priority(unittest.TestCase):
     def test_jobs_start_below_normal_only_when_asked(self):

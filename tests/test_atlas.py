@@ -230,6 +230,23 @@ class PropFacts(unittest.TestCase):
                                     'm/b/car_glass.vmdl'])
         self.assertEqual(kin, {'m/a/car.vmdl': ['m/a/car_details.vmdl', 'm/a/car_glass.vmdl']})
 
+    def test_measure_saves_propfacts_and_keeps_them_canonical(self):
+        saved = []
+        models = {'m/a.vmdl': {'crc': '11111111', 'vpk': 'csgo', 'mats': [], 'phys': True}}
+        fact = {'model': 'm/a.vmdl', 'crc': '11111111', 'lo': [-1.5, -2.0, 0.0], 'hi': [1.5, 2.0, 10.0]}
+        with patch.object(atlas, 'index', return_value=models), \
+                patch.object(atlas, '_save_index', side_effect=lambda p, m: saved.append(dict(m['m/a.vmdl']))), \
+                patch('cs2map.propfacts.get', return_value=fact):
+            atlas.measure(None, ['m/a.vmdl'])
+            self.assertEqual(len(saved), 1)
+            self.assertEqual((saved[0]['lo'], saved[0]['hi']), (fact['lo'], fact['hi']))
+            atlas.measure(None, ['m/a.vmdl'])
+            self.assertEqual(len(saved), 1)                 # already canonical: no redundant write
+            models['m/a.vmdl']['lo'] = [-1.48, -2.0, 0.0]   # stale 2-decimal cached bounds
+            atlas.measure(None, ['m/a.vmdl'])
+            self.assertEqual(len(saved), 2)
+            self.assertEqual(saved[1]['lo'], fact['lo'])
+
 
 class Anchor(unittest.TestCase):
     def test_bottom_and_center_follow_the_turn_and_scale(self):

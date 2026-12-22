@@ -30,7 +30,7 @@ from .config import PROJECT_ROOT
 # Bump it when the same operations (or a tool step's arguments) write other nodes or files; the guard test
 # tests/test_pipeline.py OpsSchema fails when a sample of operations starts to write other nodes. Its first value
 # is the release that defined the current output, so maps made with 1.4.0 stay current.
-OPS_SCHEMA = '1.4.0'
+OPS_SCHEMA = '1.5.2'
 _PACKAGE_DIR = Path(__file__).resolve().parent     # generators that import cs2map are stale when its code changes
 
 LOCKS = PROJECT_ROOT / '.local' / 'locks'

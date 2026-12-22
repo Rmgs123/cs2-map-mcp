@@ -18,6 +18,27 @@ class FrameChecks(unittest.TestCase):
         self.assertTrue(game._status_has_map(lines, "c_light"))
         self.assertFalse(game._status_has_map(lines, "c_other"))
 
+    def test_status_rejects_levelload_and_pending_shader_compile(self):
+        loading = [
+            "Server:  Running [127.0.0.1:27015]",
+            "  Queued   :  game",
+            "@ Current  :  levelload",
+            "CL:  spawngroup  :  ..0/1: CL:  [1: mcp_idle | main lump | mapload]",
+            "CL:  pending     :  1/2 [12661.811 msec]",
+            "CL:  prerequisite:  .'CAsyncShaderCompilePrerequisite'",
+        ]
+        self.assertFalse(game._status_has_map(loading, "mcp_idle"))
+        pending_only = [
+            "CL:  spawngroup  :  ..0/1: CL:  [1: mcp_idle | main lump | mapload]",
+            "CL:  pending     :  1/2 [400.000 msec]",
+        ]
+        self.assertFalse(game._status_has_map(pending_only, "mcp_idle"))
+        ready = [
+            "@ Current  :  game",
+            "loaded spawngroup(  1)  : SV:  [1: mcp_idle | main lump | mapload]",
+        ]
+        self.assertTrue(game._status_has_map(ready, "mcp_idle"))
+
     def test_player_check_rejects_team_menu(self):
         self.assertTrue(game._looks_like_player(["setpos 1 2 3"]))
         self.assertFalse(game._looks_like_player(["setpos 1 2 3", "Choose a team"]))

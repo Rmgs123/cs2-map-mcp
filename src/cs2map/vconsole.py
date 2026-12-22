@@ -107,7 +107,11 @@ def available(port: int = PORT) -> bool:
     if _CONN is not None and _CONN.alive and _CONN.port == port:
         return True
     try:
-        with socket.create_connection(('127.0.0.1', port), timeout=1):
+        with socket.create_connection(('127.0.0.1', port), timeout=1) as sock:
+            try:
+                sock.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
             return True
     except OSError:
         return bool(holders(port))
@@ -239,17 +243,31 @@ class _Connection:
             raise VConsoleError(f'CS2 closed the console connection (did the game crash?): {e}') from None
 
     def close(self) -> None:
+        global _LAST_CLOSE
+        # Send a graceful TCP FIN first and let the reader drain until CS2 closes its end: an abrupt close
+        # with unread console output sends a TCP RST, and rapid reconnects can hit a fatal WSAENOTSOCK (10038)
+        # inside CS2's vconcomm.dll.
+        if self.alive:
+            try:
+                self.sock.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+            if self.thread.is_alive() and threading.current_thread() is not self.thread:
+                self.thread.join(timeout=0.25)
         self.alive = False
         try:
             self.sock.close()
         except OSError:
             pass
+        _LAST_CLOSE = time.monotonic()
 
 
 _CONN: _Connection | None = None
 _CONN_LOCK = threading.Lock()
 _RUN_LOCK = threading.RLock()
 _LAST_USE = 0.0
+_LAST_CLOSE = 0.0
+_RECONNECT_DELAY = 0.15
 _ACTIVE = 0
 _HOLDS = 0
 _REAPER: threading.Thread | None = None
@@ -261,7 +279,11 @@ def _connection(port: int) -> _Connection:
     with _CONN_LOCK:
         if _CONN is None or not _CONN.alive or _CONN.port != port:
             if _CONN is not None:
-                _CONN.close()
+                old, _CONN = _CONN, None
+                old.close()
+            gap = time.monotonic() - _LAST_CLOSE
+            if _LAST_CLOSE and gap < _RECONNECT_DELAY:
+                time.sleep(_RECONNECT_DELAY - gap)
             _CONN = _Connection(port)
         _LAST_USE = time.monotonic()
         if _REAPER is None or not _REAPER.is_alive():
@@ -281,8 +303,8 @@ def _reap() -> None:
                 return
             if _ACTIVE or _HOLDS or conn.listeners or time.monotonic() - _LAST_USE < IDLE_CLOSE:
                 continue
-            conn.close()
             _CONN = None
+            conn.close()
             return
 
 
@@ -291,8 +313,8 @@ def release() -> None:
     global _CONN
     with _CONN_LOCK:
         if _CONN is not None and not _ACTIVE and not _HOLDS and not _CONN.listeners:
-            _CONN.close()
-            _CONN = None
+            conn, _CONN = _CONN, None
+            conn.close()
 
 
 @contextmanager
